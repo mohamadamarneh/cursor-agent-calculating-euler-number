@@ -6,13 +6,13 @@ import org.example.util.ComputationLogger;
 import org.example.util.ComputationLogger.Level;
 import org.example.util.EulerReference;
 
-import java.math.BigDecimal;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
 public class Main {
 
-    private static final int DEFAULT_DIGITS = 50000;
+    private static final int DEFAULT_DIGITS = 1000000000;
 
     public static void main(String[] args) {
         int digits = DEFAULT_DIGITS;
@@ -20,7 +20,7 @@ public class Main {
         boolean benchmark = false;
         int threads = Runtime.getRuntime().availableProcessors();
         Level logLevel = Level.INFO;
-        boolean fileLog = false;
+        boolean fileLog = true;
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
@@ -46,13 +46,14 @@ public class Main {
             }
         }
 
-        ComputationLogger logger = new ComputationLogger(logLevel, fileLog);
+        ComputationLogger logger = new ComputationLogger(logLevel, fileLog, algorithmName, DEFAULT_DIGITS);
 
         printBanner(logger);
-        logger.info("Requested precision : %d digits", digits);
+        logger.info("Requested precision : %,d digits", digits);
         logger.info("Available threads   : %d", threads);
         logger.info("Log level           : %s", logLevel);
         logger.info("Reference digits    : %d (max verifiable)", EulerReference.MAX_REFERENCE_DIGITS);
+        logger.info("JVM max memory      : %,d MB", Runtime.getRuntime().maxMemory() / (1024 * 1024));
         logger.raw("");
 
         if (digits <= 0) {
@@ -66,10 +67,10 @@ public class Main {
             BenchmarkRunner runner = new BenchmarkRunner(logger);
             runner.runBenchmark(algorithms, digits);
         } else {
-            EulerAlgorithm selected = selectAlgorithm(algorithms, algorithmName);
+            EulerAlgorithm selected = selectAlgorithm(algorithms, algorithmName, digits, logger);
 
             if (selected == null) {
-                logger.error("Unknown algorithm: '%s'. Available: taylor, binary-splitting, continued-fraction, monte-carlo",
+                logger.error("Unknown algorithm: '%s'. Available: taylor, binary-splitting, continued-fraction, monte-carlo, apfloat",
                         algorithmName);
                 logger.close();
                 return;
@@ -89,22 +90,33 @@ public class Main {
     private static List<EulerAlgorithm> createAlgorithms(ComputationLogger logger, int threads) {
         List<EulerAlgorithm> list = new ArrayList<>();
         list.add(new BinarySplittingAlgorithm(logger, threads));
+        list.add(new ApfloatBinarySplittingAlgorithm(logger, threads));
         list.add(new TaylorSeriesAlgorithm(logger));
         list.add(new ContinuedFractionAlgorithm(logger));
         list.add(new MonteCarloAlgorithm(logger, threads));
         return list;
     }
 
-    private static EulerAlgorithm selectAlgorithm(List<EulerAlgorithm> algorithms, String name) {
+    private static EulerAlgorithm selectAlgorithm(List<EulerAlgorithm> algorithms, String name,
+                                                    int digits, ComputationLogger logger) {
         if (name == null) {
-            return algorithms.get(0); // Binary Splitting is default (fastest)
+            if (digits > 10_000_000) {
+                logger.info("Auto-selecting Apfloat engine for %,d digits (faster FFT-based multiplication)", digits);
+                return algorithms.get(1); // ApfloatBinarySplitting
+            }
+            return algorithms.get(0); // BinarySplitting
         }
-        if (name.equals("taylor")) return algorithms.get(1);
-        if (name.equals("binary-splitting") || name.equals("bs")) return algorithms.get(0);
-        if (name.equals("continued-fraction") || name.equals("cf")) return algorithms.get(2);
-        if (name.equals("monte-carlo") || name.equals("mc")) return algorithms.get(3);
-        return null;
+        switch (name) {
+            case "taylor": return algorithms.get(2);
+            case "binary-splitting": case "bs": return algorithms.get(0);
+            case "apfloat": case "apfloat-bs": return algorithms.get(1);
+            case "continued-fraction": case "cf": return algorithms.get(3);
+            case "monte-carlo": case "mc": return algorithms.get(4);
+            default: return null;
+        }
     }
+
+    private static final long FULL_PRINT_THRESHOLD = 50_000_000L;
 
     private static void printResult(AlgorithmResult result, ComputationLogger logger) {
         logger.raw("");
@@ -113,32 +125,58 @@ public class Main {
         logger.raw(repeat("=", 80));
         logger.raw("");
         logger.raw("  Algorithm        : %s", result.getAlgorithmName());
-        logger.raw("  Requested digits : %d", result.getRequestedDigits());
-        logger.raw("  Correct digits   : %d", result.getCorrectDigits());
+        logger.raw("  Requested digits : %,d", result.getRequestedDigits());
         logger.raw("  Terms computed   : %,d", result.getTermsComputed());
-        logger.raw("  Computation time : %.3f ms", result.getComputationTimeMs());
-        logger.raw("  Velocity         : %.2f digits/ms", result.getVelocity());
+        logger.raw("  Computation time : %.3f s (%.0f ms)", result.getComputationTimeSec(), result.getComputationTimeMs());
+        if (result.getCorrectDigits() >= 0) {
+            logger.raw("  Correct digits   : %,d", result.getCorrectDigits());
+            logger.raw("  Velocity         : %.2f digits/ms", result.getVelocity());
+        }
         logger.raw("");
 
-        BigDecimal value = result.getValue();
-        String valueStr = value.toPlainString();
+        String valueStr = result.getValueString();
+        if (valueStr != null) {
+            if (valueStr.length() <= 200) {
+                logger.raw("  e = %s", valueStr);
+            } else if (result.getRequestedDigits() <= FULL_PRINT_THRESHOLD) {
+                // <= 50M digits: print full value to console + log
+                int previewLen = Math.min(102, valueStr.length());
+                logger.raw("  e = %s", valueStr.substring(0, previewLen));
+                logger.raw("      ... (%,d more digits)", valueStr.length() - previewLen);
+                logger.raw("");
+                logger.raw("  Full value:");
+                printWrapped(valueStr, logger, 7000000);
+            } else {
+                // > 50M digits: print summary only, full value is in the output file
+                int previewLen = Math.min(102, valueStr.length());
+                logger.raw("  e = %s", valueStr.substring(0, previewLen));
+                logger.raw("      ... %,d digits omitted ...", result.getRequestedDigits() - 200);
+                if (valueStr.length() > 100) {
+                    logger.raw("      ...%s", valueStr.substring(valueStr.length() - 100));
+                }
+                logger.raw("");
 
-        if (result.getRequestedDigits() <= 200) {
-            logger.raw("  e = %s", valueStr);
-        } else {
-            int previewLen = Math.min(102, valueStr.length());
-            logger.raw("  e = %s", valueStr.substring(0, previewLen));
-            logger.raw("      ... (%d more digits)", valueStr.length() - previewLen);
-            logger.raw("");
-            logger.raw("  Full value:");
-            printWrapped(valueStr, logger, 70);
+                String outputFile = "e_" + result.getRequestedDigits() + "_digits.txt";
+                File f = new File(outputFile);
+                if (f.exists()) {
+                    double sizeMB = f.length() / (1024.0 * 1024.0);
+                    String sizeStr = sizeMB >= 1024
+                            ? String.format("%.2f GB", sizeMB / 1024.0)
+                            : String.format("%.1f MB", sizeMB);
+                    logger.raw("  Full value written to: %s (%s)", outputFile, sizeStr);
+                } else {
+                    logger.raw("  Full value written to: %s", outputFile);
+                }
+            }
         }
 
-        int verifiable = Math.min(result.getRequestedDigits(), EulerReference.MAX_REFERENCE_DIGITS);
-        boolean pass = result.getCorrectDigits() >= verifiable;
-        logger.raw("");
-        logger.raw("  Accuracy : %s (%d/%d verifiable digits correct)",
-                pass ? "PASS" : "PARTIAL", result.getCorrectDigits(), verifiable);
+        if (result.getCorrectDigits() >= 0) {
+            long verifiable = Math.min(result.getRequestedDigits(), EulerReference.MAX_REFERENCE_DIGITS);
+            boolean pass = result.getCorrectDigits() >= verifiable;
+            logger.raw("");
+            logger.raw("  Accuracy : %s (%,d/%,d verifiable digits correct)",
+                    pass ? "PASS" : "PARTIAL", result.getCorrectDigits(), verifiable);
+        }
 
         logger.raw("");
         logger.raw(repeat("=", 80));
@@ -177,10 +215,11 @@ public class Main {
         System.out.println("Usage: java -jar euler.jar [options]");
         System.out.println();
         System.out.println("Options:");
-        System.out.println("  -d, --digits <n>        Number of decimal digits (default: 50)");
+        System.out.println("  -d, --digits <n>        Number of decimal digits (default: " + DEFAULT_DIGITS + ")");
         System.out.println("  -a, --algorithm <name>  Algorithm to use:");
-        System.out.println("                            taylor             - Taylor series (sequential)");
-        System.out.println("                            binary-splitting   - Binary splitting (parallel, default)");
+        System.out.println("                            binary-splitting   - BigInteger binary splitting (up to ~640M digits)");
+        System.out.println("                            apfloat            - Apfloat FFT binary splitting (no digit limit)");
+        System.out.println("                            taylor             - Taylor series (sequential, small scale)");
         System.out.println("                            continued-fraction - Regular continued fraction");
         System.out.println("                            monte-carlo        - Monte Carlo simulation");
         System.out.println("  -b, --benchmark         Run all algorithms and compare performance");
@@ -191,10 +230,15 @@ public class Main {
         System.out.println("  -h, --help              Show this help message");
         System.out.println();
         System.out.println("Examples:");
-        System.out.println("  java -jar euler.jar -d 1000");
-        System.out.println("  java -jar euler.jar -d 500 -a taylor -l DEBUG");
-        System.out.println("  java -jar euler.jar -d 100 -b");
-        System.out.println("  java -jar euler.jar -d 5000 -a binary-splitting -t 8");
+        System.out.println("  java -Xmx4g -jar euler.jar -d 350000000");
+        System.out.println("  java -Xmx16g -jar euler.jar -d 1000000000 -a apfloat -t 10");
+        System.out.println("  java -jar euler.jar -d 1000 -b");
+        System.out.println();
+        System.out.println("Memory guidelines:");
+        System.out.println("  100M digits  → -Xmx4g");
+        System.out.println("  350M digits  → -Xmx8g");
+        System.out.println("  1B digits    → -Xmx16g");
+        System.out.println("  10B digits   → -Xmx120g (or use Apfloat disk mode)");
         System.out.println();
     }
 }

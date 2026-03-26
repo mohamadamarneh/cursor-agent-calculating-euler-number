@@ -114,7 +114,7 @@ public class BenchmarkRunner {
                     status, r.getAlgorithmName(), r.getCorrectDigits(), digits);
         }
 
-        logger.raw("");
+
         logger.raw(repeat("=", 80));
     }
 }
