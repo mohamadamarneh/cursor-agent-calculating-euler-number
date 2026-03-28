@@ -9,5 +9,5 @@ public interface EulerAlgorithm {
 
     String getDescription();
 
-    AlgorithmResult compute(int digits);
+    AlgorithmResult compute(long digits);
 }

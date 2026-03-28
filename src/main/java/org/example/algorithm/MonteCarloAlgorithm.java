@@ -44,15 +44,16 @@ public class MonteCarloAlgorithm implements EulerAlgorithm {
     }
 
     @Override
-    public AlgorithmResult compute(int digits) {
+    public AlgorithmResult compute(long digits) {
+        int d = (int) Math.min(digits, Integer.MAX_VALUE);
         long startTime = System.nanoTime();
 
         int totalTrials = Math.min(MAX_TRIALS, (int) Math.min(
-                (long) Math.pow(10, Math.min(2.0 * digits + 2, 8)), Integer.MAX_VALUE));
+                (long) Math.pow(10, Math.min(2.0 * d + 2, 8)), Integer.MAX_VALUE));
         int trialsPerThread = totalTrials / numThreads;
 
         logger.info("[Monte Carlo] Starting %,d trials across %d threads", totalTrials, numThreads);
-        if (digits > 5) {
+        if (d > 5) {
             logger.warn("[Monte Carlo] Precision limited to ~4-5 digits due to statistical nature");
         }
 
@@ -103,16 +104,16 @@ public class MonteCarloAlgorithm implements EulerAlgorithm {
         double estimate = (double) grandTotal / grandTrials;
         double expectedError = 0.87 / Math.sqrt(grandTrials);
 
-        MathContext mc = new MathContext(digits + 1, RoundingMode.HALF_EVEN);
+        MathContext mc = new MathContext(d + 1, RoundingMode.HALF_EVEN);
         BigDecimal value = new BigDecimal(estimate).round(mc);
 
         long totalTime = System.nanoTime() - startTime;
-        int correctDigits = EulerReference.countCorrectDigits(value, digits);
+        int correctDigits = EulerReference.countCorrectDigits(value, d);
 
         logger.info("[Monte Carlo] Estimate: %.15f (expected error: %.2e)", estimate, expectedError);
         logger.info("[Monte Carlo] Completed: %d correct digits in %.3f ms (%,d trials)",
                 correctDigits, totalTime / 1_000_000.0, grandTrials);
 
-        return new AlgorithmResult(getName(), value, digits, totalTime, (int) grandTrials, correctDigits);
+        return new AlgorithmResult(getName(), value, d, totalTime, (int) grandTrials, correctDigits);
     }
 }

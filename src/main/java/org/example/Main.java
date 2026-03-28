@@ -12,20 +12,26 @@ import java.util.List;
 
 public class Main {
 
-    private static final int DEFAULT_DIGITS = 1000000000;
+    private static final long DEFAULT_DIGITS = 2_500_000_000L;
 
     public static void main(String[] args) {
-        int digits = DEFAULT_DIGITS;
+        long digits = DEFAULT_DIGITS;
         String algorithmName = null;
         boolean benchmark = false;
         int threads = Runtime.getRuntime().availableProcessors();
         Level logLevel = Level.INFO;
         boolean fileLog = true;
 
+        // Scalable algorithm options
+        String workDir = "euler_work";
+        long segmentSize = 0; // 0 = auto
+        boolean resumeCheckpoint = false;
+        long memThresholdMB = 512;
+
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
             if (arg.equals("--digits") || arg.equals("-d")) {
-                digits = Integer.parseInt(args[++i]);
+                digits = Long.parseLong(args[++i]);
             } else if (arg.equals("--algorithm") || arg.equals("-a")) {
                 algorithmName = args[++i].toLowerCase();
             } else if (arg.equals("--benchmark") || arg.equals("-b")) {
@@ -36,6 +42,14 @@ public class Main {
                 logLevel = Level.valueOf(args[++i].toUpperCase());
             } else if (arg.equals("--file-log")) {
                 fileLog = true;
+            } else if (arg.equals("--work-dir") || arg.equals("-w")) {
+                workDir = args[++i];
+            } else if (arg.equals("--segment-size") || arg.equals("-s")) {
+                segmentSize = Long.parseLong(args[++i]);
+            } else if (arg.equals("--resume") || arg.equals("-r")) {
+                resumeCheckpoint = true;
+            } else if (arg.equals("--mem-threshold")) {
+                memThresholdMB = Long.parseLong(args[++i]);
             } else if (arg.equals("--help") || arg.equals("-h")) {
                 printHelp();
                 return;
@@ -46,7 +60,7 @@ public class Main {
             }
         }
 
-        ComputationLogger logger = new ComputationLogger(logLevel, fileLog, algorithmName, DEFAULT_DIGITS);
+        ComputationLogger logger = new ComputationLogger(logLevel, fileLog, algorithmName, digits);
 
         printBanner(logger);
         logger.info("Requested precision : %,d digits", digits);
@@ -61,7 +75,8 @@ public class Main {
             digits = DEFAULT_DIGITS;
         }
 
-        List<EulerAlgorithm> algorithms = createAlgorithms(logger, threads);
+        List<EulerAlgorithm> algorithms = createAlgorithms(
+                logger, threads, workDir, segmentSize, resumeCheckpoint, memThresholdMB);
 
         if (benchmark) {
             BenchmarkRunner runner = new BenchmarkRunner(logger);
@@ -70,8 +85,8 @@ public class Main {
             EulerAlgorithm selected = selectAlgorithm(algorithms, algorithmName, digits, logger);
 
             if (selected == null) {
-                logger.error("Unknown algorithm: '%s'. Available: taylor, binary-splitting, continued-fraction, monte-carlo, apfloat",
-                        algorithmName);
+                logger.error("Unknown algorithm: '%s'. Available: taylor, binary-splitting, " +
+                        "continued-fraction, monte-carlo, apfloat, scalable", algorithmName);
                 logger.close();
                 return;
             }
@@ -87,10 +102,13 @@ public class Main {
         logger.close();
     }
 
-    private static List<EulerAlgorithm> createAlgorithms(ComputationLogger logger, int threads) {
+    private static List<EulerAlgorithm> createAlgorithms(ComputationLogger logger, int threads,
+                                                          String workDir, long segmentSize,
+                                                          boolean resume, long memThresholdMB) {
         List<EulerAlgorithm> list = new ArrayList<>();
         list.add(new BinarySplittingAlgorithm(logger, threads));
         list.add(new ApfloatBinarySplittingAlgorithm(logger, threads));
+        list.add(new ScalableApfloatAlgorithm(logger, threads, segmentSize, workDir, resume, memThresholdMB));
         list.add(new TaylorSeriesAlgorithm(logger));
         list.add(new ContinuedFractionAlgorithm(logger));
         list.add(new MonteCarloAlgorithm(logger, threads));
@@ -98,20 +116,24 @@ public class Main {
     }
 
     private static EulerAlgorithm selectAlgorithm(List<EulerAlgorithm> algorithms, String name,
-                                                    int digits, ComputationLogger logger) {
+                                                    long digits, ComputationLogger logger) {
         if (name == null) {
-            if (digits > 10_000_000) {
+            if (digits > 1_000_000_000L) {
+                logger.info("Auto-selecting Scalable engine for %,d digits (disk-backed, checkpointed)", digits);
+                return algorithms.get(2); // ScalableApfloat
+            } else if (digits > 10_000_000) {
                 logger.info("Auto-selecting Apfloat engine for %,d digits (faster FFT-based multiplication)", digits);
                 return algorithms.get(1); // ApfloatBinarySplitting
             }
             return algorithms.get(0); // BinarySplitting
         }
         switch (name) {
-            case "taylor": return algorithms.get(2);
+            case "taylor": return algorithms.get(3);
             case "binary-splitting": case "bs": return algorithms.get(0);
             case "apfloat": case "apfloat-bs": return algorithms.get(1);
-            case "continued-fraction": case "cf": return algorithms.get(3);
-            case "monte-carlo": case "mc": return algorithms.get(4);
+            case "scalable": case "scalable-bs": return algorithms.get(2);
+            case "continued-fraction": case "cf": return algorithms.get(4);
+            case "monte-carlo": case "mc": return algorithms.get(5);
             default: return null;
         }
     }
@@ -139,7 +161,6 @@ public class Main {
             if (valueStr.length() <= 200) {
                 logger.raw("  e = %s", valueStr);
             } else if (result.getRequestedDigits() <= FULL_PRINT_THRESHOLD) {
-                // <= 50M digits: print full value to console + log
                 int previewLen = Math.min(102, valueStr.length());
                 logger.raw("  e = %s", valueStr.substring(0, previewLen));
                 logger.raw("      ... (%,d more digits)", valueStr.length() - previewLen);
@@ -147,7 +168,6 @@ public class Main {
                 logger.raw("  Full value:");
                 printWrapped(valueStr, logger, 7000000);
             } else {
-                // > 50M digits: print summary only, full value is in the output file
                 int previewLen = Math.min(102, valueStr.length());
                 logger.raw("  e = %s", valueStr.substring(0, previewLen));
                 logger.raw("      ... %,d digits omitted ...", result.getRequestedDigits() - 200);
@@ -215,30 +235,45 @@ public class Main {
         System.out.println("Usage: java -jar euler.jar [options]");
         System.out.println();
         System.out.println("Options:");
-        System.out.println("  -d, --digits <n>        Number of decimal digits (default: " + DEFAULT_DIGITS + ")");
-        System.out.println("  -a, --algorithm <name>  Algorithm to use:");
-        System.out.println("                            binary-splitting   - BigInteger binary splitting (up to ~640M digits)");
-        System.out.println("                            apfloat            - Apfloat FFT binary splitting (no digit limit)");
-        System.out.println("                            taylor             - Taylor series (sequential, small scale)");
-        System.out.println("                            continued-fraction - Regular continued fraction");
-        System.out.println("                            monte-carlo        - Monte Carlo simulation");
-        System.out.println("  -b, --benchmark         Run all algorithms and compare performance");
-        System.out.println("  -t, --threads <n>       Number of threads for parallel algorithms");
-        System.out.println("                          (default: available processors)");
-        System.out.println("  -l, --log-level <lvl>   Log level: DEBUG, INFO, WARN, ERROR (default: INFO)");
-        System.out.println("  --file-log              Also write logs to a timestamped file");
-        System.out.println("  -h, --help              Show this help message");
+        System.out.println("  -d, --digits <n>         Number of decimal digits (default: " + DEFAULT_DIGITS + ")");
+        System.out.println("  -a, --algorithm <name>   Algorithm to use:");
+        System.out.println("                             binary-splitting  - BigInteger binary splitting (up to ~640M digits)");
+        System.out.println("                             apfloat           - Apfloat FFT binary splitting (up to ~2B digits)");
+        System.out.println("                             scalable          - Segmented disk-backed Apfloat (trillion+ digits)");
+        System.out.println("                             taylor            - Taylor series (sequential, small scale)");
+        System.out.println("                             continued-fraction- Regular continued fraction");
+        System.out.println("                             monte-carlo       - Monte Carlo simulation");
+        System.out.println("  -b, --benchmark          Run all algorithms and compare performance");
+        System.out.println("  -t, --threads <n>        Number of threads for parallel algorithms");
+        System.out.println("                           (default: available processors)");
+        System.out.println("  -l, --log-level <lvl>    Log level: DEBUG, INFO, WARN, ERROR (default: INFO)");
+        System.out.println("  --file-log               Also write logs to a timestamped file");
+        System.out.println();
+        System.out.println("Scalable algorithm options:");
+        System.out.println("  -w, --work-dir <path>    Directory for intermediate files (default: euler_work)");
+        System.out.println("  -s, --segment-size <n>   Terms per segment, 0=auto (default: auto)");
+        System.out.println("  -r, --resume             Resume from checkpoint in work directory");
+        System.out.println("  --mem-threshold <mb>     Apfloat memory threshold in MB (default: 512)");
+        System.out.println();
+        System.out.println("  -h, --help               Show this help message");
         System.out.println();
         System.out.println("Examples:");
         System.out.println("  java -Xmx4g -jar euler.jar -d 350000000");
         System.out.println("  java -Xmx16g -jar euler.jar -d 1000000000 -a apfloat -t 10");
+        System.out.println("  java -Xmx16g -jar euler.jar -d 10000000000 -a scalable --resume");
         System.out.println("  java -jar euler.jar -d 1000 -b");
+        System.out.println();
+        System.out.println("Auto-selection:");
+        System.out.println("  <= 10M digits   → BigInteger binary splitting");
+        System.out.println("  10M - 1B digits → Apfloat in-memory binary splitting");
+        System.out.println("  > 1B digits     → Scalable disk-backed binary splitting");
         System.out.println();
         System.out.println("Memory guidelines:");
         System.out.println("  100M digits  → -Xmx4g");
         System.out.println("  350M digits  → -Xmx8g");
         System.out.println("  1B digits    → -Xmx16g");
-        System.out.println("  10B digits   → -Xmx120g (or use Apfloat disk mode)");
+        System.out.println("  10B digits   → -Xmx32g to -Xmx48g (FFT multiply needs large heap)");
+        System.out.println("  1T digits    → 64g+ heap and fast NVMe; Apfloat still allocates big buffers per multiply");
         System.out.println();
     }
 }

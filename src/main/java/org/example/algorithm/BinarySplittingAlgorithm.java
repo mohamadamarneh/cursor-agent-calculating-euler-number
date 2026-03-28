@@ -61,17 +61,18 @@ public class BinarySplittingAlgorithm implements EulerAlgorithm {
     }
 
     @Override
-    public AlgorithmResult compute(int digits) {
+    public AlgorithmResult compute(long digits) {
         if (digits > BIGINTEGER_HARD_LIMIT) {
             throw new IllegalArgumentException(
                     "BigInteger cannot hold " + digits + " digits. Use ApfloatBinarySplittingAlgorithm for >640M.");
         }
 
+        int d = (int) digits;
         long startTime = System.nanoTime();
-        int numTerms = estimateTerms(digits);
+        int numTerms = estimateTerms(d);
 
         logger.info("[Binary Splitting] Starting: %d terms for %d digits, parallelism=%d",
-                numTerms, digits, parallelism);
+                numTerms, d, parallelism);
 
         // Phase 1: Binary splitting to compute T and Q as BigIntegers
         long splitStart = System.nanoTime();
@@ -97,24 +98,24 @@ public class BinarySplittingAlgorithm implements EulerAlgorithm {
         long divStart = System.nanoTime();
         String valueStr;
 
-        if (digits <= BIGDECIMAL_DIVIDE_SAFE_LIMIT) {
+        if (d <= BIGDECIMAL_DIVIDE_SAFE_LIMIT) {
             logger.info("[Binary Splitting] Using direct BigDecimal.divide (within safe range)");
-            MathContext mc = new MathContext(digits + 20, RoundingMode.HALF_EVEN);
+            MathContext mc = new MathContext(d + 20, RoundingMode.HALF_EVEN);
             BigDecimal value = new BigDecimal(T).divide(new BigDecimal(Q), mc);
-            value = value.round(new MathContext(digits + 1, RoundingMode.HALF_EVEN));
+            value = value.round(new MathContext(d + 1, RoundingMode.HALF_EVEN));
             valueStr = value.toPlainString();
         } else {
             logger.info("[Binary Splitting] Using chunked long-division (digits=%d > safe limit %d)",
-                    digits, BIGDECIMAL_DIVIDE_SAFE_LIMIT);
-            valueStr = chunkedDivide(T, Q, digits);
+                    d, BIGDECIMAL_DIVIDE_SAFE_LIMIT);
+            valueStr = chunkedDivide(T, Q, d);
         }
 
         long divTime = System.nanoTime() - divStart;
         logger.info("[Binary Splitting] Division phase: %.3f s", divTime / 1e9);
 
         // Phase 3: Write result to file for large computations
-        if (digits > 1_000_000) {
-            String outputFile = "e_" + digits + "_digits.txt";
+        if (d > 1_000_000) {
+            String outputFile = "e_" + d + "_digits.txt";
             long writeStart = System.nanoTime();
             try (PrintWriter pw = new PrintWriter(new BufferedWriter(new FileWriter(outputFile), 1 << 20))) {
                 pw.print(valueStr);
@@ -129,7 +130,7 @@ public class BinarySplittingAlgorithm implements EulerAlgorithm {
 
         int correctDigits = 0;
         if (EulerReference.MAX_REFERENCE_DIGITS > 0) {
-            int verifyDigits = (int) Math.min(digits, EulerReference.MAX_REFERENCE_DIGITS);
+            int verifyDigits = (int) Math.min(d, EulerReference.MAX_REFERENCE_DIGITS);
             int substringLen = Math.min(valueStr.length(), verifyDigits + 20);
             BigDecimal bdValue = new BigDecimal(valueStr.substring(0, substringLen));
             correctDigits = EulerReference.countCorrectDigits(bdValue, verifyDigits);
@@ -139,7 +140,7 @@ public class BinarySplittingAlgorithm implements EulerAlgorithm {
                 totalTime / 1e9, correctDigits);
 
         return new AlgorithmResult(getName(), null, valueStr,
-                digits, totalTime, numTerms, correctDigits);
+                (long) d, totalTime, numTerms, correctDigits);
     }
 
     /**

@@ -39,17 +39,20 @@ public class ContinuedFractionAlgorithm implements EulerAlgorithm {
     }
 
     @Override
-    public AlgorithmResult compute(int digits) {
+    public AlgorithmResult compute(long digits) {
+        if (digits > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Continued fraction is limited to ~2B digits. Use scalable algorithm.");
+        }
+        int d = (int) digits;
         long startTime = System.nanoTime();
-        int numTerms = estimateTerms(digits);
+        int numTerms = estimateTerms(d);
 
-        logger.info("[Continued Fraction] Computing %d convergent terms for %d digits", numTerms, digits);
+        logger.info("[Continued Fraction] Computing %d convergent terms for %d digits", numTerms, d);
 
-        // Convergent recurrence: h_n = a_n * h_{n-1} + h_{n-2}
-        BigInteger hPrev = BigInteger.ONE;   // h_{-1}
-        BigInteger hCurr = BigInteger.valueOf(2);   // h_0 = a_0 = 2
-        BigInteger kPrev = BigInteger.ZERO;  // k_{-1}
-        BigInteger kCurr = BigInteger.ONE;   // k_0 = 1
+        BigInteger hPrev = BigInteger.ONE;
+        BigInteger hCurr = BigInteger.valueOf(2);
+        BigInteger kPrev = BigInteger.ZERO;
+        BigInteger kCurr = BigInteger.ONE;
 
         int progressInterval = Math.max(1, numTerms / 10);
 
@@ -75,20 +78,20 @@ public class ContinuedFractionAlgorithm implements EulerAlgorithm {
                 hCurr.toString().length(), kCurr.toString().length());
 
         long divStart = System.nanoTime();
-        MathContext mc = new MathContext(digits + 20, RoundingMode.HALF_EVEN);
+        MathContext mc = new MathContext(d + 20, RoundingMode.HALF_EVEN);
         BigDecimal value = new BigDecimal(hCurr).divide(new BigDecimal(kCurr), mc);
-        value = value.round(new MathContext(digits + 1, RoundingMode.HALF_EVEN));
+        value = value.round(new MathContext(d + 1, RoundingMode.HALF_EVEN));
         long divTime = System.nanoTime() - divStart;
 
         logger.info("[Continued Fraction] Division completed in %.3f ms", divTime / 1_000_000.0);
 
         long totalTime = System.nanoTime() - startTime;
-        int correctDigits = EulerReference.countCorrectDigits(value, digits);
+        int correctDigits = EulerReference.countCorrectDigits(value, d);
 
         logger.info("[Continued Fraction] Completed: %d correct digits in %.3f ms",
                 correctDigits, totalTime / 1_000_000.0);
 
-        return new AlgorithmResult(getName(), value, digits, totalTime, numTerms, correctDigits);
+        return new AlgorithmResult(getName(), value, d, totalTime, numTerms, correctDigits);
     }
 
     /**

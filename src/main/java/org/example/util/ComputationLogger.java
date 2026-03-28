@@ -24,7 +24,7 @@ public class ComputationLogger {
     private final DateTimeFormatter formatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
     private PrintWriter fileWriter;
 
-    public ComputationLogger(Level minLevel, boolean fileLogging, String algorithmName, int defaultDigits) {
+    public ComputationLogger(Level minLevel, boolean fileLogging, String algorithmName, long defaultDigits) {
         this.minLevel = minLevel;
         if (fileLogging) {
             try {

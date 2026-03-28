@@ -33,14 +33,18 @@ public class TaylorSeriesAlgorithm implements EulerAlgorithm {
     }
 
     @Override
-    public AlgorithmResult compute(int digits) {
+    public AlgorithmResult compute(long digits) {
+        if (digits > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Taylor series is limited to ~2B digits. Use scalable algorithm.");
+        }
+        int d = (int) digits;
         long startTime = System.nanoTime();
         int guardDigits = 20;
-        MathContext mc = new MathContext(digits + guardDigits, RoundingMode.HALF_EVEN);
+        MathContext mc = new MathContext(d + guardDigits, RoundingMode.HALF_EVEN);
 
-        int numTerms = estimateTerms(digits);
+        int numTerms = estimateTerms(d);
         logger.info("[Taylor Series] Computing %d terms for %d digits (guard=%d)",
-                numTerms, digits, guardDigits);
+                numTerms, d, guardDigits);
 
         BigDecimal sum = BigDecimal.ONE;
         BigDecimal term = BigDecimal.ONE;
@@ -51,22 +55,22 @@ public class TaylorSeriesAlgorithm implements EulerAlgorithm {
             sum = sum.add(term, mc);
 
             if (k % progressInterval == 0) {
-                int correct = EulerReference.countCorrectDigits(sum, digits);
+                int correct = EulerReference.countCorrectDigits(sum, d);
                 double elapsed = (System.nanoTime() - startTime) / 1_000_000.0;
                 logger.info("[Taylor Series] Progress: term %d/%d | %d correct digits | %.1f ms",
                         k, numTerms, correct, elapsed);
             }
         }
 
-        sum = sum.round(new MathContext(digits + 1, RoundingMode.HALF_EVEN));
+        sum = sum.round(new MathContext(d + 1, RoundingMode.HALF_EVEN));
 
         long totalTime = System.nanoTime() - startTime;
-        int correctDigits = EulerReference.countCorrectDigits(sum, digits);
+        int correctDigits = EulerReference.countCorrectDigits(sum, d);
 
         logger.info("[Taylor Series] Completed: %d correct digits in %.3f ms",
                 correctDigits, totalTime / 1_000_000.0);
 
-        return new AlgorithmResult(getName(), sum, digits, totalTime, numTerms, correctDigits);
+        return new AlgorithmResult(getName(), sum, d, totalTime, numTerms, correctDigits);
     }
 
     /**

@@ -59,7 +59,7 @@ public class ApfloatBinarySplittingAlgorithm implements EulerAlgorithm {
     }
 
     @Override
-    public AlgorithmResult compute(int digits) {
+    public AlgorithmResult compute(long digits) {
         long startTime = System.nanoTime();
         long numTerms = estimateTerms(digits);
 
@@ -122,17 +122,12 @@ public class ApfloatBinarySplittingAlgorithm implements EulerAlgorithm {
         String valueStr;
         String outputFile = "e_" + digits + "_digits.txt";
 
-        if (qStr.length() <= digits + 2) {
-            StringBuilder sb = new StringBuilder(qStr.length() + 1);
+        int endIdx = (int) Math.min(qStr.length(), digits + 1);
+        {
+            StringBuilder sb = new StringBuilder(endIdx + 2);
             sb.append(qStr.charAt(0));
             sb.append('.');
-            sb.append(qStr, 1, Math.min(qStr.length(), digits + 1));
-            valueStr = sb.toString();
-        } else {
-            StringBuilder sb = new StringBuilder(digits + 2);
-            sb.append(qStr.charAt(0));
-            sb.append('.');
-            sb.append(qStr, 1, digits + 1);
+            sb.append(qStr, 1, endIdx);
             valueStr = sb.toString();
         }
 

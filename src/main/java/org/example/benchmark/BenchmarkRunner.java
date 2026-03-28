@@ -20,7 +20,7 @@ public class BenchmarkRunner {
         this.logger = logger;
     }
 
-    public List<AlgorithmResult> runBenchmark(List<EulerAlgorithm> algorithms, int digits) {
+    public List<AlgorithmResult> runBenchmark(List<EulerAlgorithm> algorithms, long digits) {
         logger.raw("");
         logger.raw(repeat("=", 80));
         logger.raw("  BENCHMARK: %d digits of Euler's number (e)", digits);
@@ -51,7 +51,7 @@ public class BenchmarkRunner {
         return results;
     }
 
-    private void printComparisonTable(List<AlgorithmResult> results, int digits) {
+    private void printComparisonTable(List<AlgorithmResult> results, long digits) {
         logger.raw("");
         logger.raw(repeat("=", 80));
         logger.raw("  COMPARISON TABLE (%d digits)", digits);
@@ -99,7 +99,7 @@ public class BenchmarkRunner {
         return sb.toString();
     }
 
-    private void printSummary(List<AlgorithmResult> results, int digits) {
+    private void printSummary(List<AlgorithmResult> results, long digits) {
         logger.raw("");
         logger.raw(repeat("=", 80));
         logger.raw("  ACCURACY SUMMARY");
@@ -107,7 +107,7 @@ public class BenchmarkRunner {
         logger.raw("");
 
         for (AlgorithmResult r : results) {
-            int verifiable = Math.min(digits, EulerReference.MAX_REFERENCE_DIGITS);
+            long verifiable = Math.min(digits, EulerReference.MAX_REFERENCE_DIGITS);
             boolean perfect = r.getCorrectDigits() >= verifiable;
             String status = perfect ? "PASS" : "PARTIAL";
             logger.raw("  [%7s] %-30s -> %d / %d digits correct",
