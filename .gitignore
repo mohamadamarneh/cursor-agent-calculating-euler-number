@@ -34,3 +34,9 @@ build/
 
 ### Mac OS ###
 .DS_Store
+
+### Euler computation artifacts (large / local) ###
+euler_work/
+e_*_digits.txt
+euler_*.log
+hs_err_pid*.log
