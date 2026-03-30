@@ -40,6 +40,13 @@ import java.util.concurrent.RecursiveTask;
  *   <li><b>FFT multiplication</b>: Apfloat's internal FFT-based multiplication is
  *       O(n log n) versus BigInteger's Toom-Cook O(n^1.465), providing orders-of-magnitude
  *       speedup at billion+ digit scales.</li>
+ *   <li><b>Disk-oriented tuning</b>: {@link #configureApfloat()} sets a low
+ *       {@link ApfloatContext#setMemoryThreshold}, {@link ApfloatContext#setMaxMemoryBlockSize},
+ *       {@code java.io.tmpdir}, and {@code filePath} so coefficient data spills to SSD early.
+ *       <b>This does not make NTT multiply fully out-of-core</b> — operands still touch the heap
+ *       during each {@code Apint.multiply}. Use {@code --mem-threshold 1} (1 MiB) for aggressive
+ *       spilling (more I/O). {@link org.apfloat.FixedPrecisionApfloatHelper} applies to
+ *       {@link org.apfloat.Apfloat} only, not {@link Apint}; this pipeline stays exact-integer.</li>
  * </ul>
  *
  * <h3>Disk usage</h3>
@@ -164,18 +171,41 @@ public class ScalableApfloatAlgorithm implements EulerAlgorithm {
 
     // ─── Configuration ────────────────────────────────────────────────────────
 
+    /**
+     * Tunes Apfloat for SSD-backed coefficient storage and parallel NTT. Disk threshold pushes
+     * large {@link Apint} backing arrays to files when idle; {@link #setMaxMemoryBlockSize}
+     * caps a single in-RAM block size to reduce peak allocations. Multiplication still loads
+     * operands into heap for convolution — heap must fit the largest multiply working set.
+     */
     private void configureApfloat() {
         try {
             ApfloatContext ctx = ApfloatContext.getContext();
+
             ctx.setMemoryThreshold(memoryThresholdBytes);
-            ctx.setNumberOfProcessors(parallelism);
+            ctx.setNumberOfProcessors(Math.max(1, parallelism));
+
+            long maxHeap = Runtime.getRuntime().maxMemory();
+            // Cap one apfloat memory block: leave headroom for JVM, GC, and non-Apfloat objects
+            long blockCap = Math.max(4L * 1024 * 1024, Math.min(maxHeap / 8, 512L * 1024 * 1024));
+            ctx.setMaxMemoryBlockSize(blockCap);
 
             Path tempDir = workDir.resolve("apfloat_temp");
             Files.createDirectories(tempDir);
-            System.setProperty("java.io.tmpdir", tempDir.toAbsolutePath().toString());
+            String tempPath = tempDir.toAbsolutePath().toString();
+            System.setProperty("java.io.tmpdir", tempPath);
 
-            logger.info("[Scalable] Apfloat context: memThreshold=%,d MB, processors=%d",
-                    memoryThresholdBytes / (1024 * 1024), parallelism);
+            try {
+                ctx.setProperty(ApfloatContext.FILE_PATH, tempPath);
+            } catch (org.apfloat.ApfloatConfigurationException e) {
+                logger.debug("[Scalable] filePath property not set: %s", e.getMessage());
+            }
+
+            logger.info("[Scalable] Apfloat context: memThreshold=%,d MB, maxBlock=%,d MB, "
+                            + "processors=%d, tempDir=%s",
+                    memoryThresholdBytes / (1024 * 1024),
+                    blockCap / (1024 * 1024),
+                    parallelism,
+                    tempPath);
         } catch (Exception e) {
             logger.warn("[Scalable] Could not fully configure ApfloatContext: %s", e.getMessage());
         }
@@ -299,11 +329,11 @@ public class ScalableApfloatAlgorithm implements EulerAlgorithm {
                     Apint[] right = deserializePair(dataFilePath(level, rightIdx));
 
                     /*
-                     * Merge order matters for peak heap: compute Q = QL*QR first, then drop QL
-                     * before T = TL*QR + TR. Doing TL*QR+TR and QL*QR with four Apints live at once
-                     * maximizes retention during FFT temp buffers.
+                     * Euler binary splitting (standard form): Q = Q_L * Q_R,
+                     * T = T_L * Q_R + T_R (not T_L*Q_R + Q_L*T_R). Spill merged Q to disk before
+                     * the T merge so a full merged Q is not on-heap during tL×Q_R NTT buffers.
                      */
-                    logger.info("[Scalable]   Pair %d/%d: merging T=TL*QR+TR, Q=QL*QR...", i + 1, pairs);
+                    logger.info("[Scalable]   Pair %d/%d: merging T=T_L*Q_R+T_R, Q=Q_L*Q_R...", i + 1, pairs);
                     Apint tL = left[0];
                     Apint qL = left[1];
                     Apint tR = right[0];
@@ -313,11 +343,24 @@ public class ScalableApfloatAlgorithm implements EulerAlgorithm {
 
                     Apint qMerged = qL.multiply(qR);
                     qL = null;
+                    gcHintAfterHeavyStep();
 
-                    Apint tMerged = tL.multiply(qR).add(tR);
-                    tL = null;
-                    qR = null;
-                    tR = null;
+                    Path qSpill = workDir.resolve(String.format("merge_spill_q_l%d_i%d.dat", mergeLevel, i));
+                    Apint tMerged;
+                    try {
+                        serializeApint(qMerged, qSpill);
+                        qMerged = null;
+                        gcHintAfterHeavyStep();
+
+                        tMerged = tL.multiply(qR).add(tR);
+                        tL = null;
+                        qR = null;
+                        tR = null;
+
+                        qMerged = deserializeApint(qSpill);
+                    } finally {
+                        Files.deleteIfExists(qSpill);
+                    }
 
                     Path outPath = dataFilePath(mergeLevel, i);
                     serializePair(tMerged, qMerged, outPath);
@@ -517,6 +560,20 @@ public class ScalableApfloatAlgorithm implements EulerAlgorithm {
             Apint t = (Apint) ois.readObject();
             Apint q = (Apint) ois.readObject();
             return new Apint[]{t, q};
+        }
+    }
+
+    private void serializeApint(Apint a, Path file) throws IOException {
+        try (ObjectOutputStream oos = new ObjectOutputStream(
+                new BufferedOutputStream(Files.newOutputStream(file), 1 << 20))) {
+            oos.writeObject(a);
+        }
+    }
+
+    private Apint deserializeApint(Path file) throws IOException, ClassNotFoundException {
+        try (ObjectInputStream ois = new ObjectInputStream(
+                new BufferedInputStream(Files.newInputStream(file), 1 << 20))) {
+            return (Apint) ois.readObject();
         }
     }
 

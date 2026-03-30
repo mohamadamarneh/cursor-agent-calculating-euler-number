@@ -12,7 +12,7 @@ import java.util.List;
 
 public class Main {
 
-    private static final long DEFAULT_DIGITS = 2_500_000_000L;
+    private static final long DEFAULT_DIGITS = 2_200_000_000L;
 
     public static void main(String[] args) {
         long digits = DEFAULT_DIGITS;
@@ -85,7 +85,7 @@ public class Main {
             EulerAlgorithm selected = selectAlgorithm(algorithms, algorithmName, digits, logger);
 
             if (selected == null) {
-                logger.error("Unknown algorithm: '%s'. Available: taylor, binary-splitting, " +
+                logger.error("Unknown algorithm: '%s'. Available: taylor, direct-taylor, binary-splitting, " +
                         "continued-fraction, monte-carlo, apfloat, scalable", algorithmName);
                 logger.close();
                 return;
@@ -110,6 +110,7 @@ public class Main {
         list.add(new ApfloatBinarySplittingAlgorithm(logger, threads));
         list.add(new ScalableApfloatAlgorithm(logger, threads, segmentSize, workDir, resume, memThresholdMB));
         list.add(new TaylorSeriesAlgorithm(logger));
+        list.add(new DirectTaylorApfloatAlgorithm(logger));
         list.add(new ContinuedFractionAlgorithm(logger));
         list.add(new MonteCarloAlgorithm(logger, threads));
         return list;
@@ -129,11 +130,13 @@ public class Main {
         }
         switch (name) {
             case "taylor": return algorithms.get(3);
+            case "direct-taylor": case "taylor-direct": case "taylor-apfloat":
+                return algorithms.get(4);
             case "binary-splitting": case "bs": return algorithms.get(0);
             case "apfloat": case "apfloat-bs": return algorithms.get(1);
             case "scalable": case "scalable-bs": return algorithms.get(2);
-            case "continued-fraction": case "cf": return algorithms.get(4);
-            case "monte-carlo": case "mc": return algorithms.get(5);
+            case "continued-fraction": case "cf": return algorithms.get(5);
+            case "monte-carlo": case "mc": return algorithms.get(6);
             default: return null;
         }
     }
@@ -241,6 +244,7 @@ public class Main {
         System.out.println("                             apfloat           - Apfloat FFT binary splitting (up to ~2B digits)");
         System.out.println("                             scalable          - Segmented disk-backed Apfloat (trillion+ digits)");
         System.out.println("                             taylor            - Taylor series (sequential, small scale)");
+        System.out.println("                             direct-taylor     - Direct Apfloat Taylor sum (no T/Q splitting)");
         System.out.println("                             continued-fraction- Regular continued fraction");
         System.out.println("                             monte-carlo       - Monte Carlo simulation");
         System.out.println("  -b, --benchmark          Run all algorithms and compare performance");
@@ -253,7 +257,7 @@ public class Main {
         System.out.println("  -w, --work-dir <path>    Directory for intermediate files (default: euler_work)");
         System.out.println("  -s, --segment-size <n>   Terms per segment, 0=auto (default: auto)");
         System.out.println("  -r, --resume             Resume from checkpoint in work directory");
-        System.out.println("  --mem-threshold <mb>     Apfloat memory threshold in MB (default: 512)");
+        System.out.println("  --mem-threshold <mb>     Apfloat RAM before spilling to disk (default: 512; use 1 for 1 MiB)");
         System.out.println();
         System.out.println("  -h, --help               Show this help message");
         System.out.println();
