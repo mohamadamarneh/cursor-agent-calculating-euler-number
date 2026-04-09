@@ -24,9 +24,11 @@ public class Main {
 
         // Scalable algorithm options
         String workDir = "euler_work";
-        long segmentSize = 0; // 0 = auto
+        long segmentSize = 0;
         boolean resumeCheckpoint = false;
-        long memThresholdMB = 512;
+        long memThresholdMB = 0;       // 0 = auto-detect from heap (~50 % of -Xmx)
+        long chunkDigits = 0;          // 0 = single output file
+        boolean compressOutput = false;
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
@@ -50,6 +52,10 @@ public class Main {
                 resumeCheckpoint = true;
             } else if (arg.equals("--mem-threshold")) {
                 memThresholdMB = Long.parseLong(args[++i]);
+            } else if (arg.equals("--chunk-digits")) {
+                chunkDigits = Long.parseLong(args[++i]);
+            } else if (arg.equals("--compress")) {
+                compressOutput = true;
             } else if (arg.equals("--help") || arg.equals("-h")) {
                 printHelp();
                 return;
@@ -76,7 +82,8 @@ public class Main {
         }
 
         List<EulerAlgorithm> algorithms = createAlgorithms(
-                logger, threads, workDir, segmentSize, resumeCheckpoint, memThresholdMB);
+                logger, threads, workDir, segmentSize, resumeCheckpoint, memThresholdMB,
+                chunkDigits, compressOutput);
 
         if (benchmark) {
             BenchmarkRunner runner = new BenchmarkRunner(logger);
@@ -104,11 +111,13 @@ public class Main {
 
     private static List<EulerAlgorithm> createAlgorithms(ComputationLogger logger, int threads,
                                                           String workDir, long segmentSize,
-                                                          boolean resume, long memThresholdMB) {
+                                                          boolean resume, long memThresholdMB,
+                                                          long chunkDigits, boolean compressOutput) {
         List<EulerAlgorithm> list = new ArrayList<>();
         list.add(new BinarySplittingAlgorithm(logger, threads));
         list.add(new ApfloatBinarySplittingAlgorithm(logger, threads));
-        list.add(new ScalableApfloatAlgorithm(logger, threads, segmentSize, workDir, resume, memThresholdMB));
+        list.add(new ScalableApfloatAlgorithm(logger, threads, segmentSize, workDir, resume,
+                memThresholdMB, chunkDigits, compressOutput));
         list.add(new TaylorSeriesAlgorithm(logger));
         list.add(new DirectTaylorApfloatAlgorithm(logger));
         list.add(new ContinuedFractionAlgorithm(logger));
@@ -257,27 +266,32 @@ public class Main {
         System.out.println("  -w, --work-dir <path>    Directory for intermediate files (default: euler_work)");
         System.out.println("  -s, --segment-size <n>   Terms per segment, 0=auto (default: auto)");
         System.out.println("  -r, --resume             Resume from checkpoint in work directory");
-        System.out.println("  --mem-threshold <mb>     Apfloat RAM before spilling to disk (default: 512; use 1 for 1 MiB)");
+        System.out.println("  --mem-threshold <mb>     Apfloat RAM before spilling to disk");
+        System.out.println("                           0=auto (~50% of -Xmx), >0 = explicit MB (default: 0)");
+        System.out.println("  --chunk-digits <n>       Digits per output chunk file, 0=single file (default: 0)");
+        System.out.println("  --compress               Gzip-compress output files");
         System.out.println();
         System.out.println("  -h, --help               Show this help message");
         System.out.println();
         System.out.println("Examples:");
         System.out.println("  java -Xmx4g -jar euler.jar -d 350000000");
         System.out.println("  java -Xmx16g -jar euler.jar -d 1000000000 -a apfloat -t 10");
-        System.out.println("  java -Xmx16g -jar euler.jar -d 10000000000 -a scalable --resume");
+        System.out.println("  java -Xmx48g -jar euler.jar -d 20000000000 -a scalable --resume");
+        System.out.println("  java -Xmx48g -jar euler.jar -d 20000000000 -a scalable --chunk-digits 1000000000");
         System.out.println("  java -jar euler.jar -d 1000 -b");
         System.out.println();
         System.out.println("Auto-selection:");
-        System.out.println("  <= 10M digits   → BigInteger binary splitting");
-        System.out.println("  10M - 1B digits → Apfloat in-memory binary splitting");
-        System.out.println("  > 1B digits     → Scalable disk-backed binary splitting");
+        System.out.println("  <= 10M digits   -> BigInteger binary splitting");
+        System.out.println("  10M - 1B digits -> Apfloat in-memory binary splitting");
+        System.out.println("  > 1B digits     -> Scalable disk-backed binary splitting");
         System.out.println();
         System.out.println("Memory guidelines:");
-        System.out.println("  100M digits  → -Xmx4g");
-        System.out.println("  350M digits  → -Xmx8g");
-        System.out.println("  1B digits    → -Xmx16g");
-        System.out.println("  10B digits   → -Xmx32g to -Xmx48g (FFT multiply needs large heap)");
-        System.out.println("  1T digits    → 64g+ heap and fast NVMe; Apfloat still allocates big buffers per multiply");
+        System.out.println("  100M digits  -> -Xmx4g");
+        System.out.println("  350M digits  -> -Xmx8g");
+        System.out.println("  1B digits    -> -Xmx16g");
+        System.out.println("  10B digits   -> -Xmx32g to -Xmx48g (FFT multiply needs large heap)");
+        System.out.println("  20B digits   -> -Xmx64g or more");
+        System.out.println("  1T digits    -> 128g+ heap and fast NVMe; Apfloat still allocates big buffers per multiply");
         System.out.println();
     }
 }

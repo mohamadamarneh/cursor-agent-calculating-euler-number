@@ -102,4 +102,12 @@ public class CheckpointManager {
         }
         return count;
     }
+
+    public void setOutputDigitsWritten(long digits) {
+        state.setProperty("output.digitsWritten", String.valueOf(digits));
+    }
+
+    public long getOutputDigitsWritten() {
+        return Long.parseLong(state.getProperty("output.digitsWritten", "0"));
+    }
 }

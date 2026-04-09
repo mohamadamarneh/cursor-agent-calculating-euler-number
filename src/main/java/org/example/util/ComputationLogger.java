@@ -44,7 +44,7 @@ public class ComputationLogger {
         String timestamp = LocalDateTime.now().format(formatter);
         String threadName = Thread.currentThread().getName();
         String message = args.length > 0 ? String.format(format, args) : format;
-        String line = String.format("[%s] [%-5s] [%-20s] %s", timestamp, level, truncate(threadName, 20), message);
+        String line = String.format("[%s] [%-5s] [%s] %s", timestamp, level, threadName, message);
 
         System.out.println(line);
         if (fileWriter != null) {
@@ -84,9 +84,5 @@ public class ComputationLogger {
             fileWriter.flush();
             fileWriter.close();
         }
-    }
-
-    private static String truncate(String s, int maxLen) {
-        return s.length() <= maxLen ? s : s.substring(0, maxLen - 2) + "..";
     }
 }
