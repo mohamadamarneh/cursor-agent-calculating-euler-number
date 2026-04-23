@@ -38,5 +38,9 @@ build/
 ### Euler computation artifacts (large / local) ###
 euler_work/
 e_*_digits.txt
+e_digits_part_*.txt
+e_digits_part_*.txt.gz
 euler_*.log
 hs_err_pid*.log
+replay_pid*.log
+*.ap

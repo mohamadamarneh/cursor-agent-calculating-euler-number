@@ -1,15 +1,19 @@
 package org.example.algorithm;
 
-import org.apfloat.Apfloat;
 import org.apfloat.Apint;
 import org.apfloat.ApintMath;
+import org.example.util.ChunkedOutputWriter;
 import org.example.util.ComputationLogger;
 import org.example.util.EulerReference;
 
-import java.io.BufferedWriter;
-import java.io.FileWriter;
 import java.io.IOException;
-import java.io.PrintWriter;
+import java.io.Reader;
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RecursiveTask;
 
@@ -40,12 +44,24 @@ public class ApfloatBinarySplittingAlgorithm implements EulerAlgorithm {
     private static final int SEQUENTIAL_THRESHOLD = 500;
     private static final Apint APINT_ONE = new Apint(1);
 
+    /** Above this size, the result is streamed to disk instead of held as a String. */
+    private static final long STREAMING_THRESHOLD_DIGITS = 50_000_000L;
+
     private final ComputationLogger logger;
     private final int parallelism;
+    private final long chunkDigits;
+    private final boolean compressOutput;
 
     public ApfloatBinarySplittingAlgorithm(ComputationLogger logger, int parallelism) {
+        this(logger, parallelism, 0L, false);
+    }
+
+    public ApfloatBinarySplittingAlgorithm(ComputationLogger logger, int parallelism,
+                                            long chunkDigits, boolean compressOutput) {
         this.logger = logger;
         this.parallelism = parallelism;
+        this.chunkDigits = chunkDigits;
+        this.compressOutput = compressOutput;
     }
 
     @Override
@@ -72,11 +88,8 @@ public class ApfloatBinarySplittingAlgorithm implements EulerAlgorithm {
         long splitStart = System.nanoTime();
         Apint[] tq;
 
-        ForkJoinPool pool = new ForkJoinPool(parallelism);
-        try {
+        try (ForkJoinPool pool = new ForkJoinPool(parallelism)) {
             tq = pool.invoke(new ApintSplitTask(0, (int) numTerms, logger, numTerms));
-        } finally {
-            pool.shutdown();
         }
 
         Apint T = tq[0];
@@ -111,53 +124,131 @@ public class ApfloatBinarySplittingAlgorithm implements EulerAlgorithm {
         long divTime = System.nanoTime() - divStart;
         logger.info("[Apfloat BS] Division phase complete: %.3f s", divTime / 1e9);
 
-        // Phase 3: Format result and write to file
+        // Phase 3: Format + write result
         long fmtStart = System.nanoTime();
-        logger.info("[Apfloat BS] Converting quotient to string...");
+        String valueStr;            // populated only for small results or previews
+        String outputFile;
+        long correctDigits = -1;
 
-        String qStr = quotient.toString(true);
-        quotient = null; // release
+        if (digits > STREAMING_THRESHOLD_DIGITS) {
+            /*
+             * Large path: never materialise the full digit string in heap. Stream
+             * Apint.writeTo directly into a ChunkedOutputWriter (byte buffered,
+             * rotates every chunkDigits digits). We read back only the first few
+             * thousand characters for verification + result preview.
+             */
+            final long effectiveChunk = chunkDigits > 0
+                    ? chunkDigits
+                    : ChunkedOutputWriter.DEFAULT_CHUNK_DIGITS;
+            logger.info("[Apfloat BS] Streaming %,d digits to disk (chunk=%,d, compress=%s)...",
+                    digits, effectiveChunk, compressOutput);
 
-        // Build decimal string: e.g. "271828..." → "2.71828..."
-        String valueStr;
-        String outputFile = "e_" + digits + "_digits.txt";
+            Path outDir = Paths.get(".");
+            String baseName = "e_digits";
+            try (ChunkedOutputWriter cow = new ChunkedOutputWriter(
+                    outDir, baseName, digits, effectiveChunk, compressOutput, 0, logger)) {
+                quotient.writeTo(cow, true);
+                cow.flush();
+                outputFile = cow.getFirstChunkPath().toString();
+                logger.info("[Apfloat BS] Streamed %,d digits across %d file(s); first = %s",
+                        cow.getDigitsWritten(), cow.getChunkCount(), outputFile);
+            } catch (IOException e) {
+                throw new RuntimeException("Failed to stream result to disk", e);
+            }
+            quotient = null; // release — the giant Apint is no longer needed
 
-        int endIdx = (int) Math.min(qStr.length(), digits + 1);
-        {
+            valueStr = readPreview(outputFile, digits);
+            correctDigits = verifyFromFile(outputFile, digits);
+        } else {
+            /*
+             * Small path (≤ 50 M digits): the full string fits in memory comfortably,
+             * so we keep the old behaviour for compatibility with result previewing.
+             */
+            logger.info("[Apfloat BS] Converting quotient to string (%,d digits)...", digits);
+            String qStr = quotient.toString(true);
+            quotient = null;
+
+            int endIdx = (int) Math.min(qStr.length(), digits + 1);
             StringBuilder sb = new StringBuilder(endIdx + 2);
-            sb.append(qStr.charAt(0));
-            sb.append('.');
-            sb.append(qStr, 1, endIdx);
+            sb.append(qStr.charAt(0)).append('.').append(qStr, 1, endIdx);
             valueStr = sb.toString();
-        }
+            qStr = null;
 
-        // Write full result to file (too large for console/log)
-        try (PrintWriter pw = new PrintWriter(new BufferedWriter(new FileWriter(outputFile), 1 << 20))) {
-            pw.print(valueStr);
-            logger.info("[Apfloat BS] Full result written to: %s", outputFile);
-        } catch (IOException e) {
-            logger.error("[Apfloat BS] Failed to write result file: %s", e.getMessage());
+            outputFile = "e_" + digits + "_digits.txt";
+            try (java.io.BufferedWriter bw = new java.io.BufferedWriter(
+                    new java.io.FileWriter(outputFile), 1 << 20)) {
+                bw.write(valueStr);
+                logger.info("[Apfloat BS] Result written to: %s", outputFile);
+            } catch (IOException e) {
+                logger.error("[Apfloat BS] Failed to write result file: %s", e.getMessage());
+            }
+
+            if (EulerReference.MAX_REFERENCE_DIGITS > 0 && valueStr.length() > 2) {
+                int verifyDigits = (int) Math.min(digits, EulerReference.MAX_REFERENCE_DIGITS);
+                int substringLen = Math.min(valueStr.length(), verifyDigits + 20);
+                BigDecimal bdValue = new BigDecimal(valueStr.substring(0, substringLen));
+                correctDigits = EulerReference.countCorrectDigits(bdValue, verifyDigits);
+                logger.info("[Apfloat BS] Accuracy: %,d / %,d verifiable digits correct",
+                        correctDigits, verifyDigits);
+            }
         }
 
         long fmtTime = System.nanoTime() - fmtStart;
         logger.info("[Apfloat BS] Format/write phase: %.3f s", fmtTime / 1e9);
 
-        // Phase 4: Accuracy verification against reference (first ~23K digits)
-        long correctDigits = -1;
-        if (EulerReference.MAX_REFERENCE_DIGITS > 0 && valueStr.length() > 2) {
-            int verifyDigits = (int) Math.min(digits, EulerReference.MAX_REFERENCE_DIGITS);
-            int substringLen = Math.min(valueStr.length(), verifyDigits + 20);
-            java.math.BigDecimal bdValue = new java.math.BigDecimal(valueStr.substring(0, substringLen));
-            correctDigits = EulerReference.countCorrectDigits(bdValue, verifyDigits);
-            logger.info("[Apfloat BS] Accuracy: %,d / %,d verifiable digits correct", correctDigits, verifyDigits);
-        }
-
         long totalTime = System.nanoTime() - startTime;
         logger.info("[Apfloat BS] TOTAL TIME: %.3f s", totalTime / 1e9);
-        logger.info("[Apfloat BS] Full result also saved to: %s", outputFile);
+        logger.info("[Apfloat BS] Output file: %s", outputFile);
 
         return new AlgorithmResult(getName(), null, valueStr,
                 digits, totalTime, numTerms, correctDigits);
+    }
+
+    /** Verifies the first reference digits by reading only the leading bytes of the output. */
+    private long verifyFromFile(String outputFile, long digits) {
+        if (EulerReference.MAX_REFERENCE_DIGITS <= 0) return -1;
+        try {
+            int verifyDigits = (int) Math.min(digits, EulerReference.MAX_REFERENCE_DIGITS);
+            int want = verifyDigits + 20;
+            char[] buf = new char[want];
+            // Fully drain the reader — Reader.read may return fewer chars than requested.
+            int total = 0;
+            try (Reader r = openReader(outputFile)) {
+                int n;
+                while (total < want && (n = r.read(buf, total, want - total)) > 0) {
+                    total += n;
+                }
+            }
+            if (total <= 0) return -1;
+            BigDecimal bd = new BigDecimal(new String(buf, 0, total));
+            long correct = EulerReference.countCorrectDigits(bd, verifyDigits);
+            logger.info("[Apfloat BS] Accuracy: %,d / %,d verifiable digits correct",
+                    correct, verifyDigits);
+            return correct;
+        } catch (Exception e) {
+            logger.warn("[Apfloat BS] Verification failed: %s", e.getMessage());
+            return -1;
+        }
+    }
+
+    private Reader openReader(String outputFile) throws IOException {
+        Path p = Paths.get(outputFile);
+        java.io.InputStream is = new java.io.BufferedInputStream(Files.newInputStream(p), 1 << 20);
+        if (outputFile.endsWith(".gz")) {
+            is = new java.util.zip.GZIPInputStream(is, 1 << 16);
+        }
+        return new BufferedReader(new InputStreamReader(is));
+    }
+
+    /** Reads a short preview (first 102 chars) from the first output part file. */
+    private String readPreview(String outputFile, long digits) {
+        try (Reader r = openReader(outputFile)) {
+            char[] buf = new char[102];
+            int n = r.read(buf);
+            return n <= 0 ? "" : new String(buf, 0, n);
+        } catch (IOException e) {
+            return "[preview unavailable]";
+        }
     }
 
     static long estimateTerms(long digits) {

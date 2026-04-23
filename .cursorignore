@@ -1,0 +1,28 @@
+# Build outputs
+target/
+build/
+out/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Large computation artifacts (do not index — huge binary/text)
+euler_work/
+e_digits_part_*.txt
+e_digits_part_*.txt.gz
+e_*_digits.txt
+e_*.txt
+*.ap
+
+# Logs and JVM crash dumps
+*.log
+hs_err_pid*.log
+replay_pid*.log
+
+# Maven / tooling scratch
+.classpath.txt
+dependency-reduced-pom.xml

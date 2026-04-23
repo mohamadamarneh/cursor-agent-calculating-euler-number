@@ -12,7 +12,10 @@ import java.util.List;
 
 public class Main {
 
-    private static final long DEFAULT_DIGITS = 2_200_000_000L;
+    private static final long DEFAULT_DIGITS = 2_000_000_000L;
+
+    /** Default chunk size: 500 million digits per part file, per the project spec. */
+    private static final long DEFAULT_CHUNK_DIGITS = 500_000_001L;
 
     public static void main(String[] args) {
         long digits = DEFAULT_DIGITS;
@@ -26,9 +29,9 @@ public class Main {
         String workDir = "euler_work";
         long segmentSize = 0;
         boolean resumeCheckpoint = false;
-        long memThresholdMB = 0;       // 0 = auto-detect from heap (~50 % of -Xmx)
-        long chunkDigits = 0;          // 0 = single output file
-        boolean compressOutput = false;
+        long memThresholdMB = 512;                    // 0 = auto (~50 % of -Xmx) 512
+        long chunkDigits = DEFAULT_CHUNK_DIGITS;    // 500M digits per part file
+        boolean compressOutput = false;             // plain .txt parts by default
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
@@ -115,7 +118,7 @@ public class Main {
                                                           long chunkDigits, boolean compressOutput) {
         List<EulerAlgorithm> list = new ArrayList<>();
         list.add(new BinarySplittingAlgorithm(logger, threads));
-        list.add(new ApfloatBinarySplittingAlgorithm(logger, threads));
+        list.add(new ApfloatBinarySplittingAlgorithm(logger, threads, chunkDigits, compressOutput));
         list.add(new ScalableApfloatAlgorithm(logger, threads, segmentSize, workDir, resume,
                 memThresholdMB, chunkDigits, compressOutput));
         list.add(new TaylorSeriesAlgorithm(logger));
@@ -187,18 +190,7 @@ public class Main {
                     logger.raw("      ...%s", valueStr.substring(valueStr.length() - 100));
                 }
                 logger.raw("");
-
-                String outputFile = "e_" + result.getRequestedDigits() + "_digits.txt";
-                File f = new File(outputFile);
-                if (f.exists()) {
-                    double sizeMB = f.length() / (1024.0 * 1024.0);
-                    String sizeStr = sizeMB >= 1024
-                            ? String.format("%.2f GB", sizeMB / 1024.0)
-                            : String.format("%.1f MB", sizeMB);
-                    logger.raw("  Full value written to: %s (%s)", outputFile, sizeStr);
-                } else {
-                    logger.raw("  Full value written to: %s", outputFile);
-                }
+                reportChunkedOutput(logger);
             }
         }
 
@@ -212,6 +204,35 @@ public class Main {
 
         logger.raw("");
         logger.raw(repeat("=", 80));
+    }
+
+    /** Enumerates {@code e_digits_part_*.txt(.gz)} files in the CWD and reports sizes. */
+    private static void reportChunkedOutput(ComputationLogger logger) {
+        File cwd = new File(".");
+        File[] parts = cwd.listFiles((dir, name) ->
+                (name.startsWith("e_digits_part_") || name.startsWith("e_"))
+                        && (name.endsWith(".txt") || name.endsWith(".txt.gz")));
+        if (parts == null || parts.length == 0) {
+            logger.raw("  Full value written to: (no output files found in %s)",
+                    cwd.getAbsolutePath());
+            return;
+        }
+        java.util.Arrays.sort(parts, (a, b) -> a.getName().compareTo(b.getName()));
+        logger.raw("  Full value written to %d part file(s):", parts.length);
+        long total = 0;
+        for (File f : parts) {
+            total += f.length();
+            logger.raw("    %s  (%s)", f.getName(), humanSize(f.length()));
+        }
+        logger.raw("  Combined size: %s", humanSize(total));
+    }
+
+    private static String humanSize(long bytes) {
+        if (bytes >= 1024L * 1024 * 1024)
+            return String.format("%.2f GB", bytes / (1024.0 * 1024 * 1024));
+        if (bytes >= 1024L * 1024)
+            return String.format("%.1f MB", bytes / (1024.0 * 1024));
+        return bytes + " B";
     }
 
     private static void printWrapped(String s, ComputationLogger logger, int width) {
@@ -268,8 +289,10 @@ public class Main {
         System.out.println("  -r, --resume             Resume from checkpoint in work directory");
         System.out.println("  --mem-threshold <mb>     Apfloat RAM before spilling to disk");
         System.out.println("                           0=auto (~50% of -Xmx), >0 = explicit MB (default: 0)");
-        System.out.println("  --chunk-digits <n>       Digits per output chunk file, 0=single file (default: 0)");
-        System.out.println("  --compress               Gzip-compress output files");
+        System.out.println("  --chunk-digits <n>       Digits per output part file (default: 500,000,000)");
+        System.out.println("                           0 = use default (500M). Output files are named");
+        System.out.println("                           e_digits_part_1.txt, e_digits_part_2.txt, ...");
+        System.out.println("  --compress               Gzip-compress output files (.txt.gz per part)");
         System.out.println();
         System.out.println("  -h, --help               Show this help message");
         System.out.println();
@@ -282,16 +305,43 @@ public class Main {
         System.out.println();
         System.out.println("Auto-selection:");
         System.out.println("  <= 10M digits   -> BigInteger binary splitting");
-        System.out.println("  10M - 1B digits -> Apfloat in-memory binary splitting");
-        System.out.println("  > 1B digits     -> Scalable disk-backed binary splitting");
+        System.out.println("  10M - 1B digits -> Apfloat in-memory binary splitting (chunked streaming output)");
+        System.out.println("  > 1B digits     -> Scalable disk-backed binary splitting (chunked streaming output)");
         System.out.println();
-        System.out.println("Memory guidelines:");
+        System.out.println("Output layout (all large runs):");
+        System.out.println("  Digits are streamed directly to disk in part files of 500,000,000");
+        System.out.println("  digits each (configurable via --chunk-digits). Naming:");
+        System.out.println("    e_digits_part_1.txt  -> '2.' + first 500M-1 digits after the point");
+        System.out.println("    e_digits_part_2.txt  -> next 500M digits, raw");
+        System.out.println("    e_digits_part_N.txt  -> next 500M digits, raw");
+        System.out.println("  Concatenate parts in order to reconstruct the full value.");
+        System.out.println();
+        System.out.println("Memory guidelines (-Xmx):");
         System.out.println("  100M digits  -> -Xmx4g");
         System.out.println("  350M digits  -> -Xmx8g");
-        System.out.println("  1B digits    -> -Xmx16g");
-        System.out.println("  10B digits   -> -Xmx32g to -Xmx48g (FFT multiply needs large heap)");
-        System.out.println("  20B digits   -> -Xmx64g or more");
-        System.out.println("  1T digits    -> 128g+ heap and fast NVMe; Apfloat still allocates big buffers per multiply");
+        System.out.println("  1B   digits  -> -Xmx16g");
+        System.out.println("  10B  digits  -> -Xmx32g to -Xmx48g   (FFT multiply needs large heap)");
+        System.out.println("  20B  digits  -> -Xmx64g or more");
+        System.out.println("  1T   digits  -> 128g+ heap and fast NVMe; Apfloat still allocates big");
+        System.out.println("                  buffers per multiply");
+        System.out.println();
+        System.out.println("Recommended JVM flags for long computations:");
+        System.out.println("  -Xmx<N>g                       Heap size (see table above)");
+        System.out.println("  -Xms<N>g                       Same as -Xmx to disable heap growth/resize");
+        System.out.println("  -XX:+UseG1GC                   G1 for large heaps (<= 32 GB)");
+        System.out.println("  -XX:+UseZGC -XX:+ZGenerational ZGC for >32 GB heaps, low-pause");
+        System.out.println("  -XX:MaxGCPauseMillis=200       G1 pause target");
+        System.out.println("  -XX:+AlwaysPreTouch            Touch all heap pages at startup (avoids");
+        System.out.println("                                 page-fault pauses during FFT buffer growth)");
+        System.out.println("  -XX:+UseLargePages             Use OS large pages if available");
+        System.out.println("  -XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints");
+        System.out.println("                                 Better profiling (async-profiler, JFR)");
+        System.out.println("  -Dapfloat.cleanupAtExit=false  Skip Apfloat temp cleanup on shutdown");
+        System.out.println("  -Djava.io.tmpdir=<fast-ssd>    Point temp dir at a fast NVMe");
+        System.out.println();
+        System.out.println("Example for a 5B-digit run:");
+        System.out.println("  java -Xms32g -Xmx32g -XX:+UseZGC -XX:+ZGenerational -XX:+AlwaysPreTouch \\");
+        System.out.println("       -jar euler.jar -d 5000000000 -a scalable -t 16");
         System.out.println();
     }
 }

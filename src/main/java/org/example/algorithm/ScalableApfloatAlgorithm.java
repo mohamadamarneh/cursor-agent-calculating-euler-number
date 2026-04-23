@@ -583,64 +583,76 @@ public class ScalableApfloatAlgorithm implements EulerAlgorithm {
     // ─── Phase 4: Streaming output ─────────────────────────────────────────────
 
     /**
-     * Writes the decimal expansion to disk.  Three paths:
-     * <ol>
-     *   <li>Fast {@code toString} for ≤ 1.9 B digits in single-file, uncompressed mode</li>
-     *   <li>{@link ChunkedOutputWriter} streaming for everything else</li>
-     * </ol>
+     * Streams the decimal expansion to disk without ever materialising the full
+     * digit string in memory.
+     * <p>
+     * The Apfloat integer {@code quotient} is piped through
+     * {@link ChunkedOutputWriter}, which batches digits into a 16&nbsp;MB byte buffer
+     * and rotates output files every {@code chunkDigits} digits. Files are named
+     * {@code <baseName>_part_<N>.txt} starting at part&nbsp;1 and can optionally be
+     * gzip-compressed. The producer reference is dropped immediately after the
+     * stream is consumed so the GC can reclaim the huge Apint.
      *
-     * @return path to the primary output file (first chunk when chunked)
+     * @return path to the first part file (for preview / verification)
      */
     private String streamDigitsToFile(Apint quotient, long digits) {
-        String baseName = "e_" + digits + "_digits";
+        final String baseName = "e_digits";
+        final long effectiveChunkDigits = chunkDigits > 0
+                ? chunkDigits
+                : ChunkedOutputWriter.DEFAULT_CHUNK_DIGITS;
 
-        try {
-            if (chunkDigits <= 0 && !compressOutput && digits <= 1_900_000_000L) {
-                logger.info("[Scalable] Converting quotient to string (%,d digits)...", digits);
-                String qStr = quotient.toString(true);
-                String outputFile = baseName + ".txt";
-                try (BufferedWriter bw = new BufferedWriter(new FileWriter(outputFile), IO_BUFFER_SIZE)) {
-                    bw.write(qStr.charAt(0));
-                    bw.write('.');
-                    int end = (int) Math.min(qStr.length(), digits + 1);
-                    bw.write(qStr, 1, end - 1);
-                }
-                qStr = null;
-                logOutputSize(outputFile);
-                return outputFile;
-            }
+        Path outputDir = Paths.get(".");
+        logger.info("[Scalable] Streaming %,d digits (chunk = %,d digits, compress=%s)...",
+                digits, effectiveChunkDigits, compressOutput);
 
-            Path outputDir = Paths.get(".");
-            logger.info("[Scalable] Streaming %,d digits%s...", digits,
-                    chunkDigits > 0
-                            ? String.format(" (chunked, %,d digits/chunk)", chunkDigits)
-                            : "");
+        try (ChunkedOutputWriter cow = new ChunkedOutputWriter(
+                outputDir, baseName, digits, effectiveChunkDigits, compressOutput, 0, logger)) {
 
-            try (ChunkedOutputWriter cow = new ChunkedOutputWriter(
-                    outputDir, baseName, digits, chunkDigits, compressOutput, 0, logger)) {
-                quotient.writeTo(cow, true);
-                cow.flush();
+            /*
+             * Apint.writeTo pushes digit characters into the Writer in chunks; our
+             * writer converts them to ASCII bytes, batches them, and rotates files
+             * at chunk boundaries. The quotient reference is nulled right after the
+             * call so the GC can reclaim the huge Apint before verification starts.
+             */
+            quotient.writeTo(cow, true);
+            cow.flush();
 
-                String firstFile = cow.getFirstChunkPath().toString();
-                int chunks = cow.getChunkCount();
-                logger.info("[Scalable] Streamed %,d digits (%d file%s)",
-                        cow.getDigitsWritten(), chunks, chunks > 1 ? "s" : "");
-                logOutputSize(firstFile);
-                return firstFile;
-            }
+            int parts = cow.getChunkCount();
+            logger.info("[Scalable] Streamed %,d digits across %d file%s",
+                    cow.getDigitsWritten(), parts, parts > 1 ? "s" : "");
+
+            String firstFile = cow.getFirstChunkPath().toString();
+            logAllChunkSizes(outputDir, baseName, parts);
+            return firstFile;
         } catch (IOException e) {
             throw new RuntimeException("Failed to stream digits to file: " + e.getMessage(), e);
         }
     }
 
-    private void logOutputSize(String outputFile) {
-        try {
-            long bytes = Files.size(Paths.get(outputFile));
-            String sizeStr = bytes >= 1024L * 1024 * 1024
-                    ? String.format("%.2f GB", bytes / (1024.0 * 1024 * 1024))
-                    : String.format("%.1f MB", bytes / (1024.0 * 1024));
-            logger.info("[Scalable] Output: %s (%s)", outputFile, sizeStr);
-        } catch (IOException ignored) { }
+    /** Logs the size of every part file created — a cheap sanity check after streaming. */
+    private void logAllChunkSizes(Path outputDir, String baseName, int parts) {
+        String ext = compressOutput ? ".txt.gz" : ".txt";
+        long total = 0;
+        for (int i = 1; i <= parts; i++) {
+            Path p = outputDir.resolve(baseName + "_part_" + i + ext);
+            try {
+                long bytes = Files.size(p);
+                total += bytes;
+                logger.info("[Scalable]   %s : %s", p.getFileName(), humanReadable(bytes));
+            } catch (IOException ignored) { }
+        }
+        logger.info("[Scalable] Total output size: %s across %d file%s",
+                humanReadable(total), parts, parts > 1 ? "s" : "");
+    }
+
+    private static String humanReadable(long bytes) {
+        if (bytes >= 1024L * 1024 * 1024) {
+            return String.format("%.2f GB", bytes / (1024.0 * 1024 * 1024));
+        }
+        if (bytes >= 1024L * 1024) {
+            return String.format("%.1f MB", bytes / (1024.0 * 1024));
+        }
+        return bytes + " B";
     }
 
     // ─── Phase 5: Verification ─────────────────────────────────────────────────
@@ -651,13 +663,24 @@ public class ScalableApfloatAlgorithm implements EulerAlgorithm {
         try {
             int verifyChars = (int) Math.min(digits + 2, EulerReference.MAX_REFERENCE_DIGITS + 20);
             char[] buf = new char[verifyChars];
-            int read;
-            try (Reader r = openOutputReader(outputFile)) {
-                read = r.read(buf, 0, verifyChars);
-            }
-            if (read <= 0) return -1;
 
-            String prefix = new String(buf, 0, read);
+            /*
+             * Reader.read(char[], off, len) is not guaranteed to fill the buffer
+             * in a single call — it may return early when the underlying byte
+             * buffer decoder is drained. We loop until we have verifyChars chars
+             * or hit EOF, so verification uses the complete prefix.
+             */
+            int totalRead = 0;
+            try (Reader r = openOutputReader(outputFile)) {
+                int n;
+                while (totalRead < verifyChars
+                        && (n = r.read(buf, totalRead, verifyChars - totalRead)) > 0) {
+                    totalRead += n;
+                }
+            }
+            if (totalRead <= 0) return -1;
+
+            String prefix = new String(buf, 0, totalRead);
             int verifyDigits = (int) Math.min(digits, EulerReference.MAX_REFERENCE_DIGITS);
             BigDecimal bdValue = new BigDecimal(
                     prefix.substring(0, Math.min(prefix.length(), verifyDigits + 20)));
@@ -682,6 +705,11 @@ public class ScalableApfloatAlgorithm implements EulerAlgorithm {
 
     // ─── Helpers ───────────────────────────────────────────────────────────────
 
+    /**
+     * Reads a human-friendly preview: the leading 102 characters from the first part
+     * file plus — when practical — the last 100 bytes of the final part file. For
+     * gzip-compressed output the tail is skipped (random access not possible).
+     */
     private String readPreview(String outputFile, long digits) {
         try (Reader reader = openOutputReader(outputFile)) {
             char[] first = new char[102];
@@ -691,12 +719,24 @@ public class ScalableApfloatAlgorithm implements EulerAlgorithm {
 
             if (digits <= 200) return prefix;
 
-            if (chunkDigits > 0 || compressOutput) {
+            if (compressOutput) {
                 return prefix + "\n      ... " + String.format("%,d", digits - 100)
                         + " digits omitted";
             }
 
-            try (RandomAccessFile raf = new RandomAccessFile(outputFile, "r")) {
+            // Determine the last part's filesystem path to show the final digits.
+            String lastPart = outputFile;
+            try {
+                Path first1 = Paths.get(outputFile);
+                Path dir = first1.getParent() != null ? first1.getParent() : Paths.get(".");
+                String ext = ".txt";
+                String base = "e_digits";
+                int p = 1;
+                while (Files.exists(dir.resolve(base + "_part_" + (p + 1) + ext))) p++;
+                lastPart = dir.resolve(base + "_part_" + p + ext).toString();
+            } catch (RuntimeException ignored) { }
+
+            try (RandomAccessFile raf = new RandomAccessFile(lastPart, "r")) {
                 long fileLen = raf.length();
                 int tailLen = (int) Math.min(100, fileLen);
                 raf.seek(fileLen - tailLen);

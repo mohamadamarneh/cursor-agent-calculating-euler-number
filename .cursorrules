@@ -1,0 +1,22 @@
+# Euler high-precision project — AI guidance
+
+## Project
+- Java 21, Maven (`pom.xml`). Main entry: `org.example.Main`.
+- Core engines: `ScalableApfloatAlgorithm` (disk-backed, billions+ digits), `ApfloatBinarySplittingAlgorithm`, `BinarySplittingAlgorithm`, plus smaller demos (Taylor, continued fraction, Monte Carlo).
+- Dependency: **apfloat** (`org.apfloat:apfloat`). Do not assume a fat JAR; classpath must include apfloat when running the packaged JAR without a shade plugin.
+
+## Code changes
+- Prefer **minimal, focused diffs**. Do not refactor unrelated modules or “clean up” broad areas unless explicitly asked.
+- Match existing style: naming, logging via `ComputationLogger`, no verbose comments on obvious code.
+- Large-digit paths must **stream to disk** (`ChunkedOutputWriter`, `Apint.writeTo`); never suggest materializing full `String` / `StringBuilder` of the entire expansion for multi-million+ digit targets.
+- Default output chunking: **500M digits** per `e_digits_part_N.txt` (see `Main` / `ChunkedOutputWriter`).
+
+## What to avoid
+- Do not open or suggest editing files under **ignored paths** (see `.cursorignore`): `euler_work/`, `target/`, `e_digits_part_*.txt`, huge `e_*` outputs, `*.log`, `*.ap`.
+- Do not commit or paste multi-megabyte digit dumps into chat or source files.
+
+## Documentation
+- Update `README.md` only when the user asks for doc changes.
+
+## Verification
+- Reference digits live in `EulerReference`; verification compares a bounded prefix. When touching reference data, preserve digit accuracy and `MAX_REFERENCE_DIGITS` consistency.

@@ -55,7 +55,55 @@ A final division `T/Q` yields **e**. The **scalable** engine runs the same merge
 - **Auto segment size** (`-s 0`): Chooses terms per segment from heap size and total term count (targets at most ~32 segments when possible). Override with `-s` for manual control.
 - **Disk hygiene**: The engine clears `apfloat_temp/` between phases and periodically during segments to reduce leftover Apfloat temp files and “no space left on device” risk. A startup check warns if free disk looks too low for the requested digit count.
 - **Heap**: Large FFT-based multiplies still need a big **`-Xmx`** during merge and division (see [Memory guidelines](#memory-guidelines)). Disk-backed Apfloat does not remove the need for RAM during each multiply.
-- **Output**: Default single file `e_<digits>_digits.txt`. For huge runs, streaming avoids building a full string in memory. Optional **chunked output** (`--chunk-digits <n>`) writes `e_<digits>_digits_chunk_0000.txt`, …; add `--compress` for per-chunk gzip (`.txt.gz`).
+- **Output**: Digits are **always streamed** to disk in **500 million-digit part files** by default (`e_digits_part_1.txt`, `e_digits_part_2.txt`, …). The full digit string is never materialised in heap — the writer maintains a fixed 16 MB byte buffer and rotates files on chunk boundaries. Override the chunk size with `--chunk-digits <n>`; add `--compress` for per-part gzip (`.txt.gz`). Concatenate part files in order to reconstruct the full value (part 1 contains `2.` followed by digits; parts 2..N contain raw digits only).
+
+## Streaming & chunked output
+
+The Scalable and Apfloat engines stream the result directly to disk without ever holding the full decimal string in memory:
+
+1. **Binary splitting** produces a scaled integer quotient (`T * 10^D / Q`).
+2. **`Apint.writeTo(Writer)`** pushes digit characters into [`ChunkedOutputWriter`](src/main/java/org/example/util/ChunkedOutputWriter.java) as they are generated.
+3. **`ChunkedOutputWriter`** converts each ASCII digit to a single byte and appends it to a **16 MB** byte buffer, flushing to disk via `BufferedOutputStream`. When a part reaches `--chunk-digits` (default **500 M**), the current file is closed and the next is opened automatically.
+4. The giant `Apint` quotient reference is dropped immediately after `writeTo` completes, so the GC can reclaim it before verification starts.
+
+File layout for a run with default settings:
+
+```
+./
+├── e_digits_part_1.txt       # "2." + first 499,999,999 digits after the point
+├── e_digits_part_2.txt       # next 500,000,000 digits (raw)
+├── e_digits_part_3.txt       # next 500,000,000 digits (raw)
+└── ...
+```
+
+Memory usage while streaming is **bounded by `~16 MB` for the writer** plus whatever Apfloat holds for the quotient and its internal FFT buffers (a separate heap concern controlled by `--mem-threshold`).
+
+## Recommended JVM flags
+
+For long-running computations, heap tuning and GC choice matter more than flag micro-optimisation:
+
+```bash
+# 5B-digit run (scalable engine, 16 threads, ZGC for low pauses)
+java -Xms32g -Xmx32g \
+     -XX:+UseZGC -XX:+ZGenerational \
+     -XX:+AlwaysPreTouch \
+     -XX:+UseLargePages \
+     -Djava.io.tmpdir=/fast/nvme/tmp \
+     -jar target/cursure-ai-euler-number-1.0-SNAPSHOT.jar \
+     -d 5000000000 -a scalable -t 16
+```
+
+| Flag | Purpose |
+|---|---|
+| `-Xms<N>g -Xmx<N>g` | Pin heap size; prevents mid-run heap growth pauses |
+| `-XX:+UseG1GC` | Default for heaps ≤ 32 GB; balanced latency/throughput |
+| `-XX:+UseZGC -XX:+ZGenerational` | Recommended for heaps > 32 GB; concurrent, sub-ms pauses |
+| `-XX:MaxGCPauseMillis=200` | G1 soft pause target |
+| `-XX:+AlwaysPreTouch` | Touch all heap pages at startup — avoids page-fault stalls during the first huge FFT multiply |
+| `-XX:+UseLargePages` | Use OS huge pages if configured (reduces TLB pressure for > 8 GB heaps) |
+| `-XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints` | Enables accurate profiling with async-profiler / JFR |
+| `-Djava.io.tmpdir=<fast-ssd>` | Point Apfloat's temp dir at a fast NVMe (big I/O win for scalable runs) |
+| `-Dapfloat.cleanupAtExit=false` | Skip Apfloat shutdown cleanup for faster exit on very long runs |
 
 ## Benchmark Results (1000 digits, 8 threads)
 
@@ -162,8 +210,8 @@ mvn -q exec:java -Dexec.args="-d 1000 -b"
 | `-s, --segment-size <n>` | Scalable: terms per segment; `0` = auto | `0` |
 | `-r, --resume` | Scalable: resume from checkpoint in work dir | off |
 | `--mem-threshold <mb>` | Scalable: Apfloat RAM before spilling to disk; `0` = auto (~50% heap) | `0` |
-| `--chunk-digits <n>` | Scalable: digits per output chunk file; `0` = single file | `0` |
-| `--compress` | Scalable: gzip each output chunk | off |
+| `--chunk-digits <n>` | Digits per output part file (Scalable + Apfloat); `0` = default | **500,000,000** |
+| `--compress` | Gzip each output part file (`.txt.gz`) | off |
 | `-h, --help` | Show help | — |
 
 ## Example Output
